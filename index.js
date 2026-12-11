@@ -28,6 +28,9 @@ const DEFAULTS = {
   autoSync: true,
   injectCore: true,
   injectionBudget: 500,
+  // Compact the data repo's Git history once it exceeds this many commits
+  // (the store is state, not revisions). Set 0 to disable compaction.
+  compactAt: 300,
   // Append a one-line warning to the injected section when memories need
   // tidying. Purely advisory: nothing is deleted or changed automatically.
   healthHint: true,
@@ -74,6 +77,7 @@ export async function apply(ctx, rowConfig = {}) {
     homeDir: home,
     repoDir: config.repoDir || path.join(home, 'repo'),
     repoUrl: config.repoUrl,
+    compactAt: config.compactAt,
     log: ctx.logger || console,
   })
   await store.init()
@@ -182,7 +186,8 @@ export async function apply(ctx, rowConfig = {}) {
     description:
       'Search remembered facts about the user. Use whenever past context could matter — '
       + 'for example when the question relates to their home, family, health, bills or earlier plans. '
-      + 'Search in the same language the fact was written in.',
+      + 'Search in the same language the fact was written in. '
+      + 'Archived memories are searched as a fallback and marked cold in the results.',
     parameters: {
       query: { type: 'string', required: true, description: 'Keywords to look for (all must appear).' },
       tags: { type: 'array', items: { type: 'string' }, description: 'Only memories carrying all these tags.' },
@@ -195,7 +200,7 @@ export async function apply(ctx, rowConfig = {}) {
       } },
       render: (_args, value) => [{
         type: 'text',
-        text: value.count ? value.results.map(r => `- [${(r.tags || []).slice(0, 3).join('/') || '无标签'}] ${r.content} (${r.id})`).join('\n') : 'No memories found.',
+        text: value.count ? value.results.map(r => `- [${(r.tags || []).slice(0, 3).join('/') || '无标签'}]${r.cold ? '[归档] ' : ''} ${r.content} (${r.id})`).join('\n') : 'No memories found.',
       }],
     },
     async execute(args) {
@@ -203,7 +208,7 @@ export async function apply(ctx, rowConfig = {}) {
         tags: args.tags || [], scope: args.scope || null, limit: args.limit || 10,
       })
       return {
-        results: rows.map(r => ({ id: r.id, content: r.content, tags: r.tags, scope: r.scope, importance: r.importance, expires: r.expires })),
+        results: rows.map(r => ({ id: r.id, content: r.content, tags: r.tags, scope: r.scope, importance: r.importance, expires: r.expires, cold: r._cold === true })),
         count: rows.length,
       }
     },

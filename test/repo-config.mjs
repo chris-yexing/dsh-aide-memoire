@@ -152,6 +152,36 @@ check('legacy memories reached the remote after migration', remoteAfter.stdout.i
 check('no migration backup left behind',
   !(await fs.readdir(lateHome)).some(n => n.startsWith('repo.migrate-')))
 
+// ------------------------------------------------- 6. the archive layer syncs too
+const hotBefore = await late.all({ force: true })
+const toArchive = hotBefore.find(r => r.content === '远端已有的记忆')
+await late.archive(toArchive.id, { reason: 'sync test' })
+const archivePush = await late.push('archive push')
+check('archiving a memory pushes the archive file', archivePush.ok === true, JSON.stringify(archivePush))
+const remoteArchive = await git(remote, 'show', 'main:memories/archive.json')
+check('archive.json reached the remote', remoteArchive.stdout.includes('远端已有的记忆'))
+check('the hot file on the remote no longer holds it',
+  !(await git(remote, 'show', 'main:memories/memories.json')).stdout.includes(toArchive.id))
+const back = await late.restore(toArchive.id, { reason: 'back' })
+check('restore pulls the memory out of the archive layer', back.status === 'active')
+await late.push('restore push')
+check('the restored memory is back on the remote',
+  (await git(remote, 'show', 'main:memories/memories.json')).stdout.includes(toArchive.id))
+
+// ------------------------------------------------- 7. history compaction
+const squashHome = path.join(base, 'squash-home')
+const squasher = new MemoryStore({ homeDir: squashHome, repoUrl: remote, compactAt: 2, log: quietLog })
+await squasher.init()
+await identify(path.join(squashHome, 'repo'))
+for (let i = 0; i < 4; i++) {
+  await squasher.remember({ content: `压平测试 ${i}`, tags: ['压平'] })
+  await squasher.push(`p${i}`)
+}
+const count = Number((await git(remote, 'rev-list', '--count', 'main')).stdout.trim())
+check('history is compacted once it passes compactAt', count <= 2, `commits on remote: ${count}`)
+const squashData = await git(remote, 'show', 'main:memories/memories.json')
+check('compaction keeps every memory', [0, 1, 2, 3].every(i => squashData.stdout.includes(`压平测试 ${i}`)))
+
 await fs.rm(base, { recursive: true, force: true })
 console.log(failed ? `\n${failed} check(s) failed` : '\nrepo configuration checks passed')
 process.exit(failed ? 1 : 0)

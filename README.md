@@ -97,12 +97,16 @@ No repository URL belonging to the author ships with this package: every install
 
 ```
 ~/.dsh/assist-memory/
-├── repo/memories/memories.json   # all synced memories (in Git)
-├── local/memories.json           # all local-only memories (never synced)
+├── repo/memories/memories.json   # active synced memories (in Git)
+├── repo/memories/archive.json    # archived synced memories (in Git, cold layer)
+├── local/memories.json           # active local-only memories (never synced)
+├── local/archive.json            # archived local-only memories (cold layer)
 ├── state.json
 ```
 
-Each scope is a single JSON file holding an array of memories. Mutations read-modify-write that one file atomically. Revising edits in place (same id); deleting removes the item entirely (no tombstone); archiving keeps it with `status: archived` so it can be restored. The store therefore does not grow with revisions or deletes. On sync, last writer (local) wins on conflict.
+Each layer is a single JSON file holding an array of memories. Mutations read-modify-write that one file atomically. Revising edits in place (same id); deleting removes the item entirely (no tombstone). Archiving **moves** the item from `memories.json` into `archive.json` — the hot file stays small, injection and default recall only ever touch it; `restore` moves it back. `recall` searches the archive layer as a fallback (hits rank after active ones and are flagged `cold`), so an archived memory is deprioritised, never lost. Installations from ≤0.1.2 are migrated automatically on first start. On sync, last writer (local) wins on conflict.
+
+The data repo's Git history is compacted automatically once it grows past `compactAt` commits (default 300): the store is state, not revisions, so history is squashed into a single commit and force pushed. Set `compactAt: 0` to disable.
 
 ## Privacy
 

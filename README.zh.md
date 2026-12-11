@@ -78,6 +78,7 @@ dsh plugin --profile desktop add github:chris-yexing/dsh-aide-memoire
         autoSync: true
         injectCore: true
         injectionBudget: 500
+        compactAt: 300        # 数据仓库 Git 历史超过该提交数后自动压平;0 = 关闭
 ```
 
 **图形界面配置**：打开左侧「记忆管家」面板 → 顶部「记忆仓库」卡片 → 点「配置」，填入仓库地址后点「保存并重载」。保存会写入当前 profile 的配置并触发插件重载，无需手改 YAML。
@@ -86,6 +87,7 @@ dsh plugin --profile desktop add github:chris-yexing/dsh-aide-memoire
 
 - 填了 `repoUrl`、`repoDir` 还没有仓库 → 首次启动自动 clone（空仓库也可以，第一次推送会自动建立 upstream）
 - 填了 `repoUrl`、`repoDir` 已经是克隆 → 直接复用，往哪同步由该仓库自己的 `origin` 决定
+- 填了 `repoUrl` 但 `repoDir` 是早期纯本地模式留下的非空目录 → 自动迁移：目录改名挪走 → clone → 旧记忆按 id 合并回克隆 → 推送；任一步失败原目录原样还原
 - `repoUrl` 留空且 `repoDir` 没有仓库 → **纯本地模式**：记忆照常存储、注入、编辑，`memory_sync` 会说明同步不可用，不往任何地方推
 - `repoUrl` 不可达 → 插件照常启动，`status()` 与 `memory_sync` 会带上 git 的原始错误，而不是静默失败
 

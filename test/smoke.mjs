@@ -73,6 +73,35 @@ let restoreFailed = false
 try { await store.restore(toArchive.record.id) } catch { restoreFailed = true }
 check(restoreFailed, 'restoring non-archived rejected')
 
+// 0.1.3 cold/hot layers: the archive lives in its own file, the hot file stays clean.
+const toCold = await store.remember({ content: '冷数据测试', tags: ['冷'] })
+await store.archive(toCold.record.id, { reason: 'layer test' })
+const hotRaw = JSON.parse(await fs.readFile(path.join(dir, 'repo', 'memories', 'memories.json'), 'utf8'))
+check(!hotRaw.items.some(r => r.id === toCold.record.id), 'archived item removed from the hot file')
+check(!hotRaw.items.some(r => r.status === 'archived'), 'hot file has no inline archived items')
+const coldRaw = JSON.parse(await fs.readFile(path.join(dir, 'repo', 'memories', 'archive.json'), 'utf8'))
+check(coldRaw.items.some(r => r.id === toCold.record.id && r.status === 'archived'), 'archived item lives in archive.json')
+
+// Option A fallback: recall still finds the archived memory, flagged cold.
+const coldHit = (await store.recall('冷数据测试'))[0]
+check(coldHit && coldHit._cold === true, 'recall falls back to the archive layer (cold flag)')
+const activeHit = (await store.recall('路由器'))[0]
+check(activeHit && activeHit._cold !== true, 'active hits are ranked before cold ones')
+
+// One-time migration: inline archived items from <=0.1.2 move into the archive layer.
+const legacyHome = await fs.mkdtemp(path.join(os.tmpdir(), 'assist-memory-legacy-'))
+await fs.mkdir(path.join(legacyHome, 'repo', 'memories'), { recursive: true })
+await fs.writeFile(path.join(legacyHome, 'repo', 'memories', 'memories.json'), JSON.stringify({
+  items: [coldRaw.items[0]],
+}), 'utf8')
+const legacyStore = new MemoryStore({ homeDir: legacyHome, log: { info() {}, warn() {}, error() {} } })
+await legacyStore.init()
+const legacyHot = JSON.parse(await fs.readFile(path.join(legacyHome, 'repo', 'memories', 'memories.json'), 'utf8'))
+check(!legacyHot.items.some(r => r.id === toCold.record.id), 'migration removes inline archived items from the hot file')
+const legacyCold = JSON.parse(await fs.readFile(path.join(legacyHome, 'repo', 'memories', 'archive.json'), 'utf8'))
+check(legacyCold.items.some(r => r.id === toCold.record.id), 'migration writes the archive layer')
+check((await legacyStore.all({ force: true })).every(r => r.status !== 'archived'), 'default view still hides archived after migration')
+
 // Revision in place: same id, tags editable, scope change moves file.
 const toEdit = await store.remember({ content: '原始内容', tags: ['旧'], scope: 'synced', importance: 1 })
 const edited = await store.update(toEdit.record.id, { content: '修订后', tags: ['新'], importance: 2 })

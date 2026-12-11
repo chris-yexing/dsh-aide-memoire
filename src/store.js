@@ -35,6 +35,7 @@ const LEGACY_TYPE_TAGS = {
 }
 
 const DATA_FILE = 'memories.json'
+const ARCHIVE_FILE = 'archive.json'
 
 function shortId(now = new Date()) {
   const ts = now.toISOString().replace(/[-:.TZ]/g, '').slice(0, 14)
@@ -94,6 +95,10 @@ export class MemoryStore {
     this.log = opts.log || console
     this.syncReady = false
     this.syncError = null
+    // The data repo's history is compacted once it grows past this many commits:
+    // the store is state, not revisions, so history has no replay value and would
+    // otherwise grow without bound.
+    this.compactAt = Number(opts.compactAt) > 0 ? Number(opts.compactAt) : 300
     this._cache = null
     this._view = null
   }
@@ -108,16 +113,30 @@ export class MemoryStore {
       const file = this._fileFor(scope)
       try { await fs.access(file) } catch { await this._writeFile(scope, emptyData()) }
     }
+    // 0.1.2 and earlier kept archived items inline in the active files. Split
+    // them into the archive layer so the hot files stay bounded (one-time).
+    for (const scope of SCOPES) {
+      const data = await this._readFile(scope)
+      const archived = data.items.filter(r => r.status === 'archived')
+      if (!archived.length) continue
+      await this._writeFile(scope, { items: data.items.filter(r => r.status !== 'archived') })
+      const cold = await this._readFile(scope, 'archive')
+      const byId = new Map(cold.items.map(r => [r.id, r]))
+      for (const item of archived) if (!byId.has(item.id)) byId.set(item.id, item)
+      await this._writeFile(scope, { items: [...byId.values()] }, 'archive')
+      this.log.info?.(`[dsh-aide-memoire] moved ${archived.length} archived memor${archived.length === 1 ? 'y' : 'ies'} into the archive layer`)
+    }
     await this.all()
   }
 
-  _fileFor(scope) {
-    return path.join(scope === 'local' ? this.localDir : this.syncDir, DATA_FILE)
+  _fileFor(scope, layer = 'active') {
+    const dir = scope === 'local' ? this.localDir : this.syncDir
+    return path.join(dir, layer === 'archive' ? ARCHIVE_FILE : DATA_FILE)
   }
 
-  async _readFile(scope) {
+  async _readFile(scope, layer = 'active') {
     try {
-      const raw = await fs.readFile(this._fileFor(scope), 'utf8')
+      const raw = await fs.readFile(this._fileFor(scope, layer), 'utf8')
       const data = JSON.parse(raw.replace(/^\uFEFF/, ''))
       if (!data || !Array.isArray(data.items)) return emptyData()
       return { items: data.items.map(r => normalise(r, scope)).filter(Boolean) }
@@ -126,8 +145,8 @@ export class MemoryStore {
     }
   }
 
-  async _writeFile(scope, data) {
-    const file = this._fileFor(scope)
+  async _writeFile(scope, data, layer = 'active') {
+    const file = this._fileFor(scope, layer)
     const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`
     await fs.writeFile(tmp, JSON.stringify(data, null, 2) + '\n', 'utf8')
     await fs.rename(tmp, file)
@@ -143,11 +162,37 @@ export class MemoryStore {
     return result
   }
 
+  /** Remove one item from a layer and return it (null when absent). */
+  async _take(scope, id, layer = 'active') {
+    const data = await this._readFile(scope, layer)
+    const idx = data.items.findIndex(r => r.id === id)
+    if (idx === -1) return null
+    const [item] = data.items.splice(idx, 1)
+    await this._writeFile(scope, data, layer)
+    return item
+  }
+
+  /** Append one item to a layer. */
+  async _append(scope, item, layer = 'active') {
+    const data = await this._readFile(scope, layer)
+    data.items.push(item)
+    await this._writeFile(scope, data, layer)
+  }
+
+  /** Merged items of one layer across both scopes. */
+  async _readAllLayer(layer) {
+    const out = []
+    for (const scope of SCOPES) out.push(...(await this._readFile(scope, layer)).items)
+    return out
+  }
+
   async all({ includeArchived = false, force = false } = {}) {
     if (this._cache && !includeArchived && !force) return this._cache
     const view = []
     for (const scope of SCOPES) {
-      for (const rec of (await this._readFile(scope)).items) {
+      const layers = [(await this._readFile(scope)).items]
+      if (includeArchived) layers.push((await this._readFile(scope, 'archive')).items)
+      for (const rec of layers.flat()) {
         if (!includeArchived && rec.status === 'archived') continue
         view.push(rec)
       }
@@ -162,6 +207,7 @@ export class MemoryStore {
   async get(id) {
     for (const scope of SCOPES) {
       const found = (await this._readFile(scope)).items.find(r => r.id === id)
+        ?? (await this._readFile(scope, 'archive')).items.find(r => r.id === id)
       if (found) return found
     }
     return null
@@ -279,52 +325,84 @@ export class MemoryStore {
     return { id, status: 'deleted', deletedAt: new Date().toISOString(), deleteReason: reason }
   }
 
+  /** Retire a memory: move it from the active layer into the archive layer. */
   async archive(id, { reason = '' } = {}) {
-    const rec = await this.get(id)
-    if (!rec) throw new Error(`memory not found: ${id}`)
-    return this._mutate(rec.scope, items => {
-      const item = items.find(r => r.id === id)
-      if (!item) return null
-      item.status = 'archived'
-      item.archivedAt = new Date().toISOString()
-      item.archiveReason = reason
-      return item
-    })
+    for (const scope of SCOPES) {
+      const taken = await this._take(scope, id, 'active')
+      if (taken) {
+        taken.status = 'archived'
+        taken.archivedAt = new Date().toISOString()
+        taken.archiveReason = reason
+        await this._append(scope, taken, 'archive')
+        return taken
+      }
+    }
+    // Already archived: refresh the reason in place instead of failing.
+    for (const scope of SCOPES) {
+      const cold = await this._readFile(scope, 'archive')
+      const item = cold.items.find(r => r.id === id)
+      if (item) {
+        item.archiveReason = reason
+        await this._writeFile(scope, cold, 'archive')
+        return item
+      }
+    }
+    throw new Error(`memory not found: ${id}`)
   }
 
+  /** Bring a memory back: move it from the archive layer into the active layer. */
   async restore(id, { reason = '' } = {}) {
-    const rec = await this.get(id)
-    if (!rec) throw new Error(`memory not found: ${id}`)
-    if (rec.status !== 'archived') throw new Error(`memory ${id} is not archived (status: ${rec.status})`)
-    return this._mutate(rec.scope, items => {
-      const item = items.find(r => r.id === id)
-      if (!item) return null
-      item.status = 'active'
-      item.restoredAt = new Date().toISOString()
-      item.restoreReason = reason
-      delete item.archivedAt
-      delete item.archiveReason
-      return item
-    })
+    for (const scope of SCOPES) {
+      const taken = await this._take(scope, id, 'archive')
+      if (taken) {
+        taken.status = 'active'
+        taken.restoredAt = new Date().toISOString()
+        taken.restoreReason = reason
+        delete taken.archivedAt
+        delete taken.archiveReason
+        await this._append(scope, taken, 'active')
+        return taken
+      }
+    }
+    const live = await this.get(id)
+    if (live) throw new Error(`memory ${id} is not archived (status: ${live.status})`)
+    throw new Error(`memory not found: ${id}`)
   }
 
-  /** Literal search across content/tags. `tags` requires all named tags. */
+  /**
+   * Literal search across content/tags. `tags` requires all named tags.
+   * Active memories are searched first; when they do not fill the result
+   * window, the archive layer is searched as a fallback so a retired memory
+   * can still surface — ranked after active hits and flagged `_cold` (the
+   * renderer marks it). An archived memory is deprioritised, never lost.
+   */
   async recall(query = '', { tags = [], limit = 10, scope = null } = {}) {
+    const cap = Math.max(1, Math.min(50, limit))
     const q = String(query || '').trim().toLowerCase()
     const qTokens = q.split(/[\s，。！？,!?]+/).filter(Boolean)
-    let rows = (await this.all({ force: true })).filter(r => {
-      if (scope && r.scope !== scope) return false
-      if (tags.length && !tags.every(t => (r.tags || []).includes(t))) return false
-      if (!q) return true
-      const hay = `${r.content} ${(r.tags || []).join(' ')}`.toLowerCase()
-      return qTokens.every(t => hay.includes(t))
-    })
-    rows.sort((a, b) => {
-      const ia = (b.importance || 1) - (a.importance || 1)
-      if (ia) return ia
-      return (b.updated || '').localeCompare(a.updated || '')
-    })
-    return rows.slice(0, Math.max(1, Math.min(50, limit)))
+    const match = (rows) => {
+      const hits = rows.filter(r => {
+        if (scope && r.scope !== scope) return false
+        if (tags.length && !tags.every(t => (r.tags || []).includes(t))) return false
+        if (!q) return true
+        const hay = `${r.content} ${(r.tags || []).join(' ')}`.toLowerCase()
+        return qTokens.every(t => hay.includes(t))
+      })
+      hits.sort((a, b) => {
+        const ia = (b.importance || 1) - (a.importance || 1)
+        if (ia) return ia
+        return (b.updated || '').localeCompare(a.updated || '')
+      })
+      return hits
+    }
+    let rows = match(await this.all({ force: true }))
+    if (rows.length < cap) {
+      const cold = match(await this._readAllLayer('archive'))
+        .filter(r => !rows.some(h => h.id === r.id))
+        .map(r => ({ ...r, _cold: true }))
+      rows = [...rows, ...cold]
+    }
+    return rows.slice(0, cap)
   }
 
   async core({ max = 500 } = {}) {
@@ -524,6 +602,7 @@ export class MemoryStore {
     if (!this.syncReady) return { ok: false, error: this._syncUnavailable() }
     try {
       const local = await this._readFile('synced')
+      const localCold = await this._readFile('synced', 'archive')
       let out
       try {
         out = await this._git(['pull', '--ff-only', '--quiet'])
@@ -535,6 +614,7 @@ export class MemoryStore {
         await this._git(['fetch', '--quiet'])
         await this._git(['reset', '--hard', 'HEAD', '--quiet'], { allowFail: true })
         await this._writeFile('synced', local)
+        if (localCold.items.length) await this._writeFile('synced', localCold, 'archive')
         out = 'local state kept (last writer wins)'
       }
       this._cache = null
@@ -550,17 +630,20 @@ export class MemoryStore {
   async push(message = 'chore: update assist memory') {
     if (!this.syncReady) return { ok: false, error: this._syncUnavailable() }
     try {
-      // The store file lives under syncDir (repoDir/memories by default), not at
-      // the repo root. Staging the bare file name made every push die with
-      // "pathspec 'memories.json' did not match any files" - and because the
-      // caller only got a returned error object, synced memories silently piled
-      // up locally. Stage the real path, and scope the dirty check to it so an
-      // unrelated file in the data repo cannot produce an empty commit.
-      const relPath = path.relative(this.repoDir, this._fileFor('synced')).split(path.sep).join('/')
-      await this._git(['add', '--', relPath])
-      const status = await this._git(['status', '--porcelain', '--', relPath])
+      // Both layers are staged, but only files that exist on disk: the archive
+      // layer may not have been created yet on a fresh install. Staging the bare
+      // file name used to make every push die with "pathspec did not match".
+      const relPaths = [this._fileFor('synced'), this._fileFor('synced', 'archive')]
+        .map(f => path.relative(this.repoDir, f).split(path.sep).join('/'))
+      const existing = []
+      for (const rel of relPaths) {
+        const present = await fs.access(path.join(this.repoDir, rel)).then(() => true, () => false)
+        if (present) existing.push(rel)
+      }
+      for (const rel of existing) await this._git(['add', '--', rel])
+      const status = await this._git(['status', '--porcelain', '--', ...existing])
       if (status) {
-        await this._git(['commit', '-m', message, '--', relPath])
+        await this._git(['commit', '-m', message, '--', ...existing])
       } else {
         // Nothing staged. An earlier push may still have failed *after* committing,
         // which used to make every later "sync" report success and strand the commit
@@ -579,12 +662,44 @@ export class MemoryStore {
         if (!/no upstream|set-upstream/i.test(detail)) throw err
         await this._git(['push', '--quiet', '--set-upstream', 'origin', 'HEAD'])
       }
+      await this._compactIfDue()
       return { ok: true, pushed: true }
     } catch (err) {
       // execFile puts git's own message in stderr; that text is the only part a
       // user can act on ("rejected", "authentication failed", ...).
       const detail = err && err.stderr ? String(err.stderr).trim() : String((err && err.message) || err)
       return { ok: false, error: detail }
+    }
+  }
+
+  /**
+   * The store is state, not revisions: once the data repo's history grows past
+   * `compactAt` commits it is squashed into a single orphan commit and force
+   * pushed, so clone/pull stay fast forever. A rejected force push (protected
+   * branch, DSH-side review...) leaves the original history untouched and the
+   * next push simply tries again.
+   */
+  async _compactIfDue() {
+    try {
+      const count = Number(await this._git(['rev-list', '--count', 'HEAD'], { allowFail: true }))
+      if (!count || count <= this.compactAt) return
+      const branch = await this._git(['rev-parse', '--abbrev-ref', 'HEAD'])
+      if (!branch || branch === 'HEAD') return
+      const tmp = 'dsh-aide-memoire-compact'
+      await this._git(['checkout', '--quiet', '--orphan', tmp])
+      await this._git(['add', '-A'])
+      await this._git(['commit', '--quiet', '-m', 'chore: compact history (the memory store is state, not revisions)'])
+      try {
+        await this._git(['push', '--quiet', '--force', 'origin', `${tmp}:${branch}`])
+        await this._git(['branch', '--quiet', '-M', tmp, branch])
+        this.log.info?.(`[dsh-aide-memoire] compacted the memory repo history (${count} commits -> 1)`)
+      } catch {
+        await this._git(['checkout', '--quiet', branch], { allowFail: true })
+        await this._git(['branch', '--quiet', '-D', tmp], { allowFail: true })
+        this.log.warn?.('[dsh-aide-memoire] history compaction skipped: the force push was rejected')
+      }
+    } catch (err) {
+      this.log.warn?.(`[dsh-aide-memoire] history compaction skipped: ${(err && err.message) || err}`)
     }
   }
 
