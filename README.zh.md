@@ -56,7 +56,7 @@
 dsh plugin --profile desktop add github:chris-yexing/dsh-aide-memoire
 ```
 
-需要 DSH `>=0.2.2-rc.5`；工具注册复用宿主自带的 `@deepseek-ai/dsh-tools`（peer 依赖，不重复安装）。
+需要 DSH `>=0.2.2-rc.5`；`@deepseek-ai/dsh-tools` 作为常规依赖安装（profile 安装不会自动安装 peer 依赖，声明成 peer 会导致安装后无法加载）。
 
 ### 本地开发
 
