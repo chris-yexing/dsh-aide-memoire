@@ -408,6 +408,9 @@ export class MemoryStore {
    * Make repoDir a usable work tree without requiring a manual clone:
    *  - already a repo -> adopt it (its own `origin` decides where it syncs);
    *  - `repoUrl` configured, nothing there -> clone it;
+   *  - `repoUrl` configured, repoDir occupied WITHOUT .git (a local-only era
+   *    created repo/memories before the URL was set) -> move it aside, clone,
+   *    merge the legacy memories back into the clone, push them up;
    *  - no repoUrl and no repo -> local-only: sync reports itself unavailable
    *    instead of failing on every write.
    * A failed clone must not stop the agent from starting, so the reason is kept in
@@ -424,17 +427,70 @@ export class MemoryStore {
       this.syncReady = false
       return
     }
+    // Does repoDir already hold data? An empty directory is fine for clone;
+    // a populated one (left by an earlier local-only run) is not.
+    const entries = await fs.readdir(this.repoDir).then(e => e, () => null)
+    if (entries === null || entries.length === 0) {
+      try {
+        await fs.mkdir(path.dirname(this.repoDir), { recursive: true })
+        await this._gitAt(path.dirname(this.repoDir), ['clone', '--quiet', this.repoUrl, this.repoDir])
+        this.syncReady = true
+        await this._ensureUpstream()
+        this.log.info?.(`[dsh-aide-memoire] cloned the configured memory repo into ${this.repoDir}`)
+      } catch (err) {
+        this.syncReady = false
+        this.syncError = this._friendlyGitError(err, 'clone the configured repoUrl')
+        this.log.warn?.(`[dsh-aide-memoire] could not ${this.syncError}`)
+      }
+      return
+    }
+    // Occupied without .git: migrate. Rename the old dir aside, clone, merge
+    // legacy synced memories into the clone, push, then drop the backup. On
+    // any failure the original directory is restored untouched.
+    const backup = `${this.repoDir}.migrate-${Date.now()}`
     try {
       await fs.mkdir(path.dirname(this.repoDir), { recursive: true })
+      await fs.rename(this.repoDir, backup)
       await this._gitAt(path.dirname(this.repoDir), ['clone', '--quiet', this.repoUrl, this.repoDir])
       this.syncReady = true
       await this._ensureUpstream()
-      this.log.info?.(`[dsh-aide-memoire] cloned the configured memory repo into ${this.repoDir}`)
+      const legacyFile = path.join(backup, 'memories', DATA_FILE)
+      const legacy = await fs.readFile(legacyFile, 'utf8')
+        .then(raw => JSON.parse(raw.replace(/^\uFEFF/, '')), () => null)
+      if (legacy && Array.isArray(legacy.items) && legacy.items.length) {
+        await fs.mkdir(this.syncDir, { recursive: true })
+        const remote = await this._readFile('synced')
+        const byId = new Map(remote.items.map(r => [r.id, r]))
+        for (const item of legacy.items.map(r => normalise(r, 'synced')).filter(Boolean)) {
+          // The clone is the authoritative current state; legacy items only add.
+          if (!byId.has(item.id)) byId.set(item.id, item)
+        }
+        await this._writeFile('synced', { items: [...byId.values()] })
+        const pushed = await this.push('chore: migrate local-only memories into the memory repo')
+        if (!pushed.ok) this.log.warn?.(`[dsh-aide-memoire] migrated memories saved locally but not pushed: ${pushed.error}`)
+      }
+      await fs.rm(backup, { recursive: true, force: true })
+      this.log.info?.(`[dsh-aide-memoire] adopted pre-existing local memories: cloned ${this.repoUrl} into ${this.repoDir}`)
     } catch (err) {
+      // Put the user's original data back exactly as it was.
+      await fs.rm(this.repoDir, { recursive: true, force: true }).catch(() => {})
+      await fs.rename(backup, this.repoDir).catch(() => {})
       this.syncReady = false
-      this.syncError = err && err.stderr ? String(err.stderr).trim() : String((err && err.message) || err)
-      this.log.warn?.(`[dsh-aide-memoire] could not clone the configured repoUrl: ${this.syncError}`)
+      this.syncError = this._friendlyGitError(err, 'clone into the occupied repo directory')
+      this.log.warn?.(`[dsh-aide-memoire] could not ${this.syncError}`)
     }
+  }
+
+  /** Turn git's terse failures into a message the user can act on. */
+  _friendlyGitError(err, action) {
+    const raw = err && err.stderr ? String(err.stderr).trim() : String((err && err.message) || err)
+    if (err && (err.code === 'ENOENT' || /spawn.*ENOENT/.test(raw))) {
+      return `git 未安装或不在 PATH 上,无法${action}:请先安装 Git(https://git-scm.com)后重试`
+    }
+    if (/authentication|could not read Username|403|Permission denied/i.test(raw)) {
+      return `仓库鉴权失败(私有仓库需要先让本机 git 登录,例如 git-credential-manager 或 gh auth login):${raw}`
+    }
+    return raw
   }
 
   /**

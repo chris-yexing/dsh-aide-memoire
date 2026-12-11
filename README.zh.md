@@ -56,7 +56,7 @@
 dsh plugin --profile desktop add github:chris-yexing/dsh-aide-memoire
 ```
 
-需要 DSH `>=0.2.2-rc.5`；`@deepseek-ai/dsh-tools` 作为常规依赖安装（profile 安装不会自动安装 peer 依赖，声明成 peer 会导致安装后无法加载）。
+需要 DSH `>=0.2.2-rc.5`、Node `>=20`。工具注册使用的 `defineTool` 来自插件内置的 `vendor/dsh-tools/`（与官方 `@deepseek-ai/dsh-tools` 行为一致的副本）——DSH 的 profile 安装不会自动安装 peer 依赖，宿主也不为 profile 模块提供解析钩子，声明成宿主 peer 会导致大多数机器安装后无法加载。
 
 ### 本地开发
 

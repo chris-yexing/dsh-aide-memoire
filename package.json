@@ -1,6 +1,6 @@
 {
   "name": "dsh-aide-memoire",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Personal life-assistant memory for DeepSeek Harness: local-first, Git-synced, curated long-term memory.",
   "type": "module",
   "main": "./index.js",
@@ -29,7 +29,6 @@
     "node": ">=20"
   },
   "dependencies": {
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5",
     "@deepseek-ai/schemastery": "^3.18.2"
   },
   "exports": {
@@ -44,6 +43,7 @@
     "cordis.patch.yml",
     "locale/*.json",
     "src",
+    "vendor",
     "docs",
     "icon.svg",
     "README.md",

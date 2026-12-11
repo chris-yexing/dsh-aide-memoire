@@ -118,6 +118,40 @@ const masked = new MemoryStore({ homeDir: loneHome })
 check('credentials in a remote url are masked',
   masked._maskRemote('https://user:{{PASSWORD_k3m9x2qp}}@example.com/x.git') === 'https://***@example.com/x.git')
 
+// ------------------------------------------------- 5. local-only era, then repoUrl
+// The panel journey: install, use with no repoUrl (repo/memories is created), THEN
+// configure repoUrl. git clone refuses a non-empty target, so the store must migrate.
+const lateHome = path.join(base, 'late-home')
+const lateLegacy = new MemoryStore({ homeDir: lateHome, log: quietLog })
+await lateLegacy.init()
+await lateLegacy.remember({ content: '纯本地时代的旧记忆甲', tags: ['迁移'] })
+await lateLegacy.remember({ content: '纯本地时代的旧记忆乙', tags: ['迁移'] })
+check('local-only era created a data dir inside repoDir',
+  await fs.access(path.join(lateHome, 'repo', 'memories', 'memories.json')).then(() => true, () => false))
+
+// give the remote a commit that also has one memory, so the merge is a real union
+await git(remote, 'clone', '--quiet', remote, path.join(base, 'seed-worktree'))
+const seedWorktree = path.join(base, 'seed-worktree')
+await git(seedWorktree, 'config', 'user.email', 'test@example.invalid')
+await git(seedWorktree, 'config', 'user.name', 'test')
+
+const late = new MemoryStore({ homeDir: lateHome, repoUrl: remote, log: quietLog })
+await late.init()
+const lateRepo = path.join(lateHome, 'repo')
+await identify(lateRepo)
+check('occupied repoDir is migrated: sync becomes ready', late.syncReady === true, String(late.syncError).slice(0, 70))
+check('legacy memories survived the migration',
+  (await late.all({ force: true })).some(r => r.content === '纯本地时代的旧记忆甲')
+  && (await late.all({ force: true })).some(r => r.content === '纯本地时代的旧记忆乙'))
+check('remote memories merged in as well',
+  (await late.all({ force: true })).some(r => r.content === '远端已有的记忆'))
+const migratePush = await late.push('post-migration push')
+check('migrated store keeps syncing', migratePush.ok === true && migratePush.pushed === true, JSON.stringify(migratePush))
+const remoteAfter = await git(remote, 'show', 'main:memories/memories.json')
+check('legacy memories reached the remote after migration', remoteAfter.stdout.includes('纯本地时代的旧记忆甲'))
+check('no migration backup left behind',
+  !(await fs.readdir(lateHome)).some(n => n.startsWith('repo.migrate-')))
+
 await fs.rm(base, { recursive: true, force: true })
 console.log(failed ? `\n${failed} check(s) failed` : '\nrepo configuration checks passed')
 process.exit(failed ? 1 : 0)

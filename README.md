@@ -58,7 +58,7 @@ Command line equivalent:
 dsh plugin --profile desktop add github:chris-yexing/dsh-aide-memoire
 ```
 
-Requires DSH `>=0.2.2-rc.5`; `@deepseek-ai/dsh-tools` is installed as a regular dependency (profile installs do not auto-install peer dependencies, so declaring it as a peer breaks the install).
+Requires DSH `>=0.2.2-rc.5` and Node `>=20`. Tool registration uses `defineTool` from a bundled, behaviour-identical copy of `@deepseek-ai/dsh-tools` (`vendor/dsh-tools/`) — DSH profile installs do not auto-install peer dependencies and the host provides no resolution hooks for them, so a host-provided peer would break the install on most machines.
 
 ### Local development
 

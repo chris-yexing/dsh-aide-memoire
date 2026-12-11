@@ -57,11 +57,14 @@ assert.ok(rendered.includes('useful later'), 'rule judges by lasting usefulness,
 assert.ok(!rendered.includes('Known about you:'), 'no memory list header when there are no memories yet')
 assert.equal(mockCtx.assistMemory, undefined, 'no undeclared ctx property (loader rejects it)')
 
-// Verify the official defineTool contract is exercised: field-level `required`
-// is lifted to object-level JSON Schema `required`.
+// Verify the official defineTool contract is exercised: the parameter field map
+// compiles to an object JSON Schema, and field-level `required` is lifted to
+// object-level `required` (the old mock kept a flat map; the bundled copy of
+// dsh-tools produces the real shape).
 const remember = registered.find(t => t.name === 'memory_remember')
+assert.equal(remember.parameters.type, 'object', 'parameters compile to an object schema')
 assert.deepEqual(remember.parameters.required.sort(), ['content'], 'required lifted to object level')
-assert.equal(remember.parameters.content.required, undefined, 'field-level required removed')
+assert.equal(remember.parameters.properties.content.required, undefined, 'field-level required removed')
 
 // Verify runtime argument validation from the official wrapper.
 let threw = false

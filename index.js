@@ -10,7 +10,7 @@
 
 import os from 'node:os'
 import path from 'node:path'
-import { defineTool } from '@deepseek-ai/dsh-tools'
+import { defineTool } from './vendor/dsh-tools/index.js'
 import { MemoryStore, SCOPES } from './src/store.js'
 
 export const name = 'dsh-aide-memoire'
