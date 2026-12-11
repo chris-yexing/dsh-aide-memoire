@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "记忆管家",
+    "description": "为个人助理设计的长期记忆：本地优先、Git 多设备同步、定期归纳整理。",
+    "detail": "docs/DETAIL.md"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Assist memory",
+    "description": "Long-term memory for a personal life assistant: local-first, Git-synced across devices, and periodically curated.",
+    "detail": "docs/DETAIL.md"
+  }
+}

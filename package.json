@@ -1,0 +1,57 @@
+{
+  "name": "dsh-aide-memoire",
+  "version": "0.1.0",
+  "description": "Personal life-assistant memory for DeepSeek Harness: local-first, Git-synced, curated long-term memory.",
+  "type": "module",
+  "private": false,
+  "license": "MIT",
+  "author": {
+    "name": "runman",
+    "email": "jwneedsugar@gmail.com"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/chris-yexing/dsh-aide-memoire.git"
+  },
+  "homepage": "https://github.com/chris-yexing/dsh-aide-memoire#readme",
+  "bugs": {
+    "url": "https://github.com/chris-yexing/dsh-aide-memoire/issues"
+  },
+  "keywords": [
+    "dsh",
+    "deepseek-harness",
+    "dsh-plugin",
+    "memory",
+    "life-assistant"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+  },
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg",
+    "README.md",
+    "README.zh.md",
+    "LICENSE"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
+    }
+  }
+}

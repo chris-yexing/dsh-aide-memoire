@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 36 36" width="36" height="36" role="img" aria-label="Memory keeper">
+  <!-- Memory keeper: a rounded memory card with a keyhole — the butler who
+       keeps and curates your memories. Flat strokes, no tile, theme-safe. -->
+  <rect x="7" y="8" width="22" height="21" rx="4" fill="none" stroke="#4d6bfe" stroke-width="2.2"/>
+  <path d="M13 8V6.5A1.5 1.5 0 0 1 14.5 5h7A1.5 1.5 0 0 1 23 6.5V8" fill="none" stroke="#4d6bfe" stroke-width="2.2" stroke-linecap="round"/>
+  <circle cx="18" cy="17" r="3.1" fill="none" stroke="#4d6bfe" stroke-width="2.2"/>
+  <path d="M18 20.1V24" fill="none" stroke="#4d6bfe" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M13.5 26h9" fill="none" stroke="#4d6bfe" stroke-width="2.2" stroke-linecap="round" opacity="0.55"/>
+</svg>
