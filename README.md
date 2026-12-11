@@ -38,9 +38,31 @@ Most DSH memory plugins optimise for coding agents: project state, debugging his
 | `memory_collect` | Health check / cleanup list |
 | `memory_sync` | Manual pull + push |
 
-## Install (development)
+## Install
 
-Copy or link this directory into your profile's `node_modules`, add it to the profile bundle list, then restart DSH. It targets DSH `0.2.2-rc.5`. Tool registration reuses the host-provided `@deepseek-ai/dsh-tools` as a peer dependency (no duplicate install).
+### Desktop: Plugins → Add plugin (recommended)
+
+1. Open the **Plugins** page → top-right **Add plugin**.
+2. In **\"Package or URL\"** paste this repository URL:
+   ```
+   https://github.com/chris-yexing/dsh-aide-memoire
+   ```
+3. Confirm the name/version DSH resolves, click **Install**, then **Enable now** (or restart when prompted).
+4. Restart DeepSeek Harness so the sidebar panel and tools are registered.
+
+The same input also accepts `github:chris-yexing/dsh-aide-memoire` and an absolute path to a local checkout for development. This is a plain-JavaScript bundle with **no build step**: git installs fetch sources directly and need no `allowBuilds` approval.
+
+Command line equivalent:
+
+```sh
+dsh plugin --profile desktop add github:chris-yexing/dsh-aide-memoire
+```
+
+Requires DSH `>=0.2.2-rc.5`; tool registration reuses the host-provided `@deepseek-ai/dsh-tools` as a peer dependency (no duplicate install).
+
+### Local development
+
+Copy or link this directory into your profile's `node_modules`, add it to the profile bundle list, then restart DSH.
 
 ## Configuration
 
@@ -51,6 +73,8 @@ In `cordis.patch.yml`:
     - id: dsh-aide-memoire
       name: 'dsh-aide-memoire'
       config:
+        # Point this at YOUR OWN private repo. Empty = local-only, nothing is pushed.
+        repoUrl: ''          # e.g. git@github.com:<you>/my-memory-data.git
         homeDir: ''          # default: <DSH_HOME>/assist-memory
         repoDir: ''          # default: <homeDir>/repo
         autoSync: true
@@ -58,7 +82,16 @@ In `cordis.patch.yml`:
         injectionBudget: 500
 ```
 
-Create a private Git repository at `repoDir` and set its `origin` to your private remote. `scope: local` files live outside `repoDir` and are never pushed.
+**In the GUI**: open the "Memory Keeper" sidebar panel → the "Memory repo" card at the top → "Configure", fill in the repo URL and click "Save & reload". Saving writes the active profile's config and reloads the plugin; no YAML editing needed.
+
+No repository URL belonging to the author ships with this package: every install points at its own repo.
+
+- `repoUrl` set, nothing at `repoDir` yet → the plugin clones it on first start (an empty repo is fine: the first push sets the upstream branch).
+- `repoUrl` set, `repoDir` already a clone → it is reused as-is; its own `origin` decides where it syncs.
+- `repoUrl` empty and no repo at `repoDir` → **local-only**: memories are stored, injected and editable, `memory_sync` reports that sync is unavailable, nothing is pushed anywhere.
+- `repoUrl` unreachable → the agent still starts; `status()` and `memory_sync` carry the git error instead of failing silently.
+
+`scope: local` files live outside `repoDir` and are never pushed.
 
 ## Layout
 
@@ -85,7 +118,21 @@ Phase one stores memories as plain Markdown/JSON inside a **private** Git repo. 
 ## Test
 
 ```bash
+# store logic (34 checks)
 node test/smoke.mjs
+
+# plugin load + tool registration against the peer mock (6 checks)
+node --import ./test/register.mjs ./test/plugin-load.mjs
+
+# panel write route (7 checks)
+node --import ./test/register.mjs ./test/write-route.mjs
+
+# repo configuration: clone / empty remote / local-only / unreachable (20 checks, needs git)
+node test/repo-config.mjs
+
+# push path + failure reporting (26 checks across two files, needs git)
+node test/sync-push.mjs
+node --import ./test/register.mjs ./test/sync-routes.mjs
 ```
 
 ## Author

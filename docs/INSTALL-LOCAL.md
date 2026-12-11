@@ -52,12 +52,11 @@
 - 安全：loopback 地址 + Host header + Origin 三重校验，防止局域网/隧道读取私人记忆。
 - Client：`fetch('/dsh-aide-memoire/list')`。
 
-## 多设备同步配置（已完成）
+## 多设备同步配置
 
-- 私有数据仓库：`github.com/<你的账号>/dsh-assist-memory-data`（PRIVATE，只存记忆数据，不随插件一起开源）
-- 本地 `~/.dsh/assist-memory/repo/` 已 `git init -b main`，`origin` 指向上述仓库
-- `.gitignore` 排除 `local/`（设备私密记忆永不入库）
-- 首次推送：`e80f420 chore: initialize memory store`
+- 数据仓库属于**使用者自己**：插件包里不含任何具体仓库地址，每个安装在 `cordis.patch.yml` 的 `repoUrl` 里填自己的私有仓库（PRIVATE，只存记忆数据，不随插件一起开源）
+- 填了 `repoUrl` 后首次启动自动 clone 到 `repoDir`（默认 `~/.dsh/assist-memory/repo/`），之后 pull/push 由插件完成；`repoUrl` 留空 = 纯本地运行，不推送
+- 记忆仓库的 `.gitignore` 应排除 `local/`（设备私密记忆永不入库）
 
 同步链路实测（2026-12-09）：
 
@@ -92,7 +91,7 @@
 ## 已知限制
 
 - 记忆默认目录 `~/.dsh/assist-memory/`，在 DSH 工作区沙箱之外；插件进程内写入正常，但外部脚本受沙箱限制无法写入。
-- 新设备首次使用：需 clone 私有仓库到 `~/.dsh/assist-memory/repo/` 并配置 `origin`，之后的 pull/push 由插件自动完成。
+- 新设备首次使用：在 `cordis.patch.yml` 填自己的 `repoUrl`，首次启动自动 clone 并接续同步；留空则纯本地模式（记忆照常可用，`memory_sync` 会说明同步未配置）。
 - Web 面板已支持编辑：新增 / 归档 / 恢复 / 删除 / 同步，走 loopback `/dsh-aide-memoire/write` 路由（action allowlist + 三重 loopback 校验），复用与对话工具相同的 store 方法。
 - 删除是**真删除**（不可恢复），归档可逆。
 

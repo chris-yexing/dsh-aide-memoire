@@ -39,6 +39,17 @@ window.__ModuleLoader__.load({
          Literal colours here broke dark mode (deep text on dark bg, white hover). */
       .dsam-panel { --dsam-brand:var(--dsw-alias-brand-primary-new-colorprimary-new-color, #416ee6); display:flex; flex-direction:column; flex:1; height:100%; min-height:0; overflow-y:auto; overscroll-behavior:contain; box-sizing:border-box; padding:20px 22px 28px; font-size:14px; line-height:1.6; color:var(--dsw-alias-label-primary, inherit); background:var(--dsw-alias-bg-base, transparent); font-family:inherit; }
       .dsam-panel > * { flex-shrink:0; }
+      /* Sidebar glyph CSS is injected globally in apply() below: the sidebar slot
+         renders even when this panel is closed, so a <style> inside MemoryPanel is
+         not present in the DOM and never affects the icon. */
+      .dsam-cfg { border:1px solid var(--dsw-alias-border-l2, rgba(127,127,127,.2)); border-radius:8px; padding:10px 12px; margin-top:12px; }
+      .dsam-cfg-head { display:flex; align-items:center; justify-content:space-between; gap:10px; }
+      .dsam-cfg-label { font-size:13px; font-weight:600; color:var(--dsw-alias-label-primary, inherit); }
+      .dsam-cfg-state { font-size:11px; color:var(--dsw-alias-label-tertiary, #999); }
+      .dsam-cfg-state.on { color:var(--dsw-alias-state-success-label, #3a9e5a); }
+      .dsam-cfg-row { display:flex; gap:8px; align-items:center; margin-top:8px; }
+      .dsam-cfg-url { flex:1; min-width:0; }
+      .dsam-cfg-hint { font-size:11px; color:var(--dsw-alias-label-tertiary, #999); margin-top:6px; line-height:1.5; }
       .dsam-head { display:flex; align-items:baseline; justify-content:space-between; gap:12px; }
       .dsam-title { margin:0; font-size:17px; font-weight:700; letter-spacing:-.01em; color:var(--dsw-alias-label-primary, inherit); }
       .dsam-sub { margin:0; color:var(--dsw-alias-label-tertiary, #888); font-size:12px; white-space:nowrap; }
@@ -69,6 +80,10 @@ window.__ModuleLoader__.load({
       .dsam-op:disabled { opacity:.5; cursor:default; }
       .dsam-empty { opacity:.7; padding:24px 0; color:var(--dsw-alias-label-tertiary, #999); font-size:13px; text-align:center; }
       .dsam-err { color:var(--dsw-alias-label-error, #e5484d); font-size:12px; padding:10px 0; }
+      /* Sync outcome. The store reports pull/push failures in return values
+         instead of throwing, so this line is the only place they surface. */
+      .dsam-note { font-size:12px; color:var(--dsw-alias-label-secondary, #888); background:var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.08)); border-radius:6px; padding:7px 10px; margin-top:10px; }
+      .dsam-note.bad { color:var(--dsw-alias-label-error, #e5484d); background:var(--dsw-alias-interactive-bg-hover-danger, rgba(229,72,77,.08)); }
       .dsam-add { margin-top:14px; border-top:1px solid var(--dsw-alias-border-l1, rgba(127,127,127,.12)); padding-top:12px; }
       .dsam-add-btn { color:var(--dsw-alias-label-secondary, #888); font-size:13px; background:none; border:none; cursor:pointer; padding:0; font-family:inherit; }
       .dsam-add-btn:hover { color:var(--dsw-alias-label-primary, inherit); }
@@ -87,21 +102,49 @@ window.__ModuleLoader__.load({
       .dsam-edit-tag { display:inline-flex; align-items:center; gap:5px; font-size:12px; padding:2px 6px 2px 9px; border-radius:4px; background:var(--dsw-alias-interactive-bg-hover, rgba(127,127,127,.08)); color:var(--dsw-alias-label-secondary, #888); }
       .dsam-edit-tag button { background:none; border:none; color:var(--dsw-alias-label-tertiary, #999); cursor:pointer; font-size:13px; line-height:1; padding:0; font-family:inherit; }
       .dsam-edit-tag button:hover { color:var(--dsw-alias-label-error, #e5484d); }
-      .dsam-icon { display:flex; align-items:center; justify-content:center; width:16px; height:16px; }
     `
 
+    // Sidebar glyph: Phosphor "book-bookmark" in both weights (MIT, see
+    // docs/THIRD-PARTY.md). The host's own icon set ships Outline and Fill as
+    // separate weights, so a two-state glyph is inside its design language; only
+    // Duotone is not. Unselected draws the outline path and selected swaps to the
+    // fill path (see the .dsam-glyph rules above), staying monochrome instead of
+    // turning brand blue.
+    //
+    // Deliberate deviations from upstream:
+    // 1. Outline weight: corner radius 8 -> 16 on all eight small arcs
+    //    (coordinates untouched, only rx/ry). Radius 8 on the 256 grid lands at
+    //    0.5 CSS px in a 16px slot and reads as a sharp corner; 16 is ~1px. This
+    //    flattens each corner toward a chamfer rather than redrawing a true
+    //    fillet - at this size the effect is "less pointy", not "more rounded".
+    // 2. Both weights: ink is x:40-216 / y:24-232 of the 256 box; rendered raw it
+    //    is ~11x13px inside the 16px slot the host allocates (.panelGlyph, size 16
+    //    wide / 18 in the rail) and looked smaller than the neighbours. Host icons
+    //    measure 12-15 CSS px of ink, so the box is cropped to ~11.8x13.9px.
+    // 3. The fill path is upstream verbatim - its small rounded corners are baked
+    //    into the arc flags, and at 16px inside a solid shape the difference from
+    //    the outline's widened radii is not visible.
+    const ICON_OUTLINE = 'M208,24H72A32,32,0,0,0,40,56V224a16,16,0,0,0,8,8H192a16,16,0,0,0,0-16H56a16,16,0,0,1,16-16H208a16,16,0,0,0,8-8V32A16,16,0,0,0,208,24ZM120,40h48v72L148.79,97.6a16,16,0,0,0-9.6,0L120,112Zm80,144H72a31.82,31.82,0,0,0-16,4.29V56A16,16,0,0,1,72,40h32v88a16,16,0,0,0,12.8,6.4L144,114l27.21,20.4A16,16,0,0,0,176,136a16,16,0,0,0,8-8V40h16Z'
+    const ICON_SOLID = 'M208,24H72A32,32,0,0,0,40,56V224a8,8,0,0,0,8,8H192a8,8,0,0,0,0-16H56a16,16,0,0,1,16-16H208a8,8,0,0,0,8-8V32A8,8,0,0,0,208,24Zm-24,96-25.61-19.2a4,4,0,0,0-4.8,0L128,120V40h56Z'
+    const ICON_VIEWBOX = '8.5 8.5 239 239'
+
+    // Two weights in one glyph: outline (unselected) and solid (selected).
+    // The host passes `active` straight through as a prop (PanelIcon.tsx:
+    // renderSlot('sidebar.panellist', { size, active })), so we switch the path
+    // in React (via the `active` prop) instead of a CSS selector on the row.
+    // Colour uses DSH's own alias token: --dsw-alias-menu-icon is the exact
+    // colour the host uses for every other sidebar icon, so it is guaranteed
+    // legible in both light (dark grey) and dark (light grey) themes — unlike
+    // a literal white, which disappears on the light sidebar in day mode.
     function MemoryIcon(props) {
       const size = (props && props.size) || 16
-      return h('span', { className: 'dsam-icon' },
-        h('svg', {
-          width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
-          stroke: 'currentColor', strokeWidth: 1.8,
-          strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true,
-        },
-          h('path', { d: 'M12 3a4 4 0 0 0-4 4v1a3 3 0 0 0 0 6v1a4 4 0 0 0 8 0v-1a3 3 0 0 0 0-6V7a4 4 0 0 0-4-4z' }),
-          h('path', { d: 'M12 8v8' }),
-        ),
-      )
+      const active = !!(props && props.active)
+      return h('svg', {
+        width: size, height: size, viewBox: ICON_VIEWBOX,
+        fill: 'currentColor',
+        style: { display: 'block', color: 'var(--dsw-alias-menu-icon, #5c6570)' },
+        'aria-hidden': true,
+      }, h('path', { d: active ? ICON_SOLID : ICON_OUTLINE }))
     }
 
     function fmtDate(iso) {
@@ -119,12 +162,19 @@ window.__ModuleLoader__.load({
       const [sync, setSync] = useState(null)
       const [loading, setLoading] = useState(true)
       const [error, setError] = useState(null)
+      const [notice, setNotice] = useState(null)
       const [busy, setBusy] = useState(false)
       const [q, setQ] = useState('')
       const [activeTags, setActiveTags] = useState([])
       const [showArchived, setShowArchived] = useState(false)
       const [hidden, setHidden] = useState(0)
       const [showAdd, setShowAdd] = useState(false)
+      // Memory-repo configuration (the whole point of "user-configurable repo").
+      const [cfg, setCfg] = useState(null)
+      const [cfgOpen, setCfgOpen] = useState(false)
+      const [cfgDraft, setCfgDraft] = useState('')
+      const [cfgBusy, setCfgBusy] = useState(false)
+      const [cfgMsg, setCfgMsg] = useState(null)
       const [draft, setDraft] = useState('')
       const [draftTags, setDraftTags] = useState('')
       const [draftImportant, setDraftImportant] = useState(false)
@@ -154,6 +204,39 @@ window.__ModuleLoader__.load({
 
       useEffect(() => { load() }, [load])
 
+      const loadCfg = useCallback(async () => {
+        try {
+          const res = await fetch(`${BASE}/config`)
+          const data = await res.json()
+          if (!data.ok) return
+          setCfg(data)
+          setCfgDraft((data.config && data.config.repoUrl) || '')
+        } catch {}
+      }, [])
+      useEffect(() => { loadCfg() }, [loadCfg])
+
+      const saveCfg = useCallback(async () => {
+        setCfgBusy(true); setCfgMsg(null)
+        try {
+          const res = await fetch(`${BASE}/config`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ repoUrl: cfgDraft }),
+          })
+          const data = await res.json()
+          if (!data.ok) {
+            setCfgMsg({ bad: true, text: data.error || '保存失败' })
+          } else {
+            setCfgMsg({ bad: false, text: data.note || '已保存' })
+            await loadCfg()
+          }
+        } catch (e) {
+          setCfgMsg({ bad: true, text: String(e.message || e) })
+        } finally {
+          setCfgBusy(false)
+        }
+      }, [cfgDraft, loadCfg])
+
       const write = useCallback(async (action, extra = {}) => {
         setBusy(true); setError(null)
         try {
@@ -164,6 +247,13 @@ window.__ModuleLoader__.load({
           })
           const data = await res.json()
           if (!data.ok) throw new Error(data.error || 'write failed')
+          // push() never throws; it returns { ok:false, error }. Surface that here
+          // or a write that stayed on this machine looks fully synced.
+          if (data.pushed && data.pushed.ok === false) {
+            setNotice({ bad: true, text: `已保存到本机，但推送失败：${data.pushed.error || '未知原因'}` })
+          } else {
+            setNotice(null)
+          }
           await load()
           return data
         } catch (e) {
@@ -173,6 +263,22 @@ window.__ModuleLoader__.load({
           setBusy(false)
         }
       }, [load])
+
+      // Manual sync reports both legs separately: "pull ok, push failed" (or the
+      // reverse) is exactly the state a user needs to see, and the old button
+      // showed nothing either way.
+      const runSync = useCallback(async () => {
+        const data = await write('sync')
+        if (!data) return
+        const legs = data.result || {}
+        const bad = []
+        for (const [name, r] of [['拉取', legs.pulled], ['推送', legs.pushed]]) {
+          if (r && r.ok === false) bad.push(`${name}失败：${r.error || '未知原因'}`)
+        }
+        if (bad.length) setNotice({ bad: true, text: bad.join('；') })
+        else if (legs.pushed && legs.pushed.pushed === false) setNotice({ bad: false, text: '同步完成：本机已是远端最新，无需推送' })
+        else setNotice({ bad: false, text: '同步完成：拉取与推送均成功' })
+      }, [write])
 
       const submit = useCallback(async () => {
         if (!draft.trim()) return
@@ -269,7 +375,7 @@ window.__ModuleLoader__.load({
             className: 'dsam-add-btn' + (showArchived ? ' on' : ''),
             onClick: () => setShowArchived(v => !v),
           }, showArchived ? '✓ 只看归档' : '显示归档'),
-          h('button', { className: 'dsam-add-btn', disabled: busy, onClick: () => write('sync') }, '同步'),
+          h('button', { className: 'dsam-add-btn', disabled: busy, onClick: runSync }, '同步'),
         ),
       )
 
@@ -359,6 +465,40 @@ window.__ModuleLoader__.load({
               }),
             )
 
+      const repoReady = cfg && cfg.status && cfg.status.ready === true
+      const repoBlock = h('div', { className: 'dsam-cfg' },
+        h('div', { className: 'dsam-cfg-head' },
+          h('span', { className: 'dsam-cfg-label' }, '记忆仓库'),
+          h('div', {},
+            h('span', { className: 'dsam-cfg-state' + (repoReady ? ' on' : '') },
+              repoReady ? '● 已连接' : '○ 仅本机'),
+            h('button', {
+              className: 'dsam-add-btn', style: { marginLeft: 10 },
+              onClick: () => setCfgOpen(v => !v),
+            }, cfgOpen ? '收起' : '配置'),
+          ),
+        ),
+        cfgOpen ? h('div', {},
+          h('div', { className: 'dsam-cfg-row' },
+            h('input', {
+              className: 'dsam-input dsam-cfg-url',
+              placeholder: 'git@github.com:你的账号/你的私有记忆仓库.git（留空 = 仅本机）',
+              value: cfgDraft,
+              onChange: (e) => setCfgDraft(e.target.value),
+            }),
+            h('button', {
+              className: 'dsam-primary', disabled: cfgBusy,
+              onClick: saveCfg,
+            }, cfgBusy ? '保存中…' : '保存并重载'),
+          ),
+          h('div', { className: 'dsam-cfg-hint' },
+            '填你自己的私有 Git 仓库地址；留空则纯本地运行、不推送任何数据。',
+            cfg && cfg.status && cfg.status.remote ? ` 当前仓库：${cfg.status.remote}` : '',
+            cfgMsg ? h('div', { style: { color: cfgMsg.bad ? 'var(--dsw-alias-label-error, #e5484d)' : 'var(--dsw-alias-state-success-label, #3a9e5a)' } }, cfgMsg.text) : null,
+          ),
+        ) : null,
+      )
+
       return h('div', { className: 'dsam-panel' },
         h('style', null, CSS),
         h('div', { className: 'dsam-head' },
@@ -367,9 +507,11 @@ window.__ModuleLoader__.load({
             sync ? `${rows.length} 条 · ${sync.branch || '本地'}${sync.remote ? ' · 已连接' : ''}` : ''
           ),
         ),
+        repoBlock,
         tabs,
         tagBar,
         searchBar,
+        notice ? h('div', { className: 'dsam-note' + (notice.bad ? ' bad' : '') }, notice.text) : null,
         addForm,
         list,
       )

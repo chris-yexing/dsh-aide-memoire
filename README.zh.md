@@ -36,15 +36,43 @@
 | `memory_collect` | 体检 / 清理清单 |
 | `memory_sync` | 手动 pull + push |
 
-## 配置与安装
+## 安装
 
-目标版本 DSH `0.2.2-rc.5`。工具注册复用 DSH 宿主自带的 `@deepseek-ai/dsh-tools`（peer 依赖，不重复安装）。把本目录链接进 profile 的 `node_modules`，加入 profile bundle 列表，重启 DSH。`cordis.patch.yml` 配置：
+### 桌面版：插件 → 添加插件（推荐）
+
+1. 打开侧边栏 **「插件」** 页 → 右上角 **「添加插件」**。
+2. 在「包名或地址」里粘贴本仓库地址：
+   ```
+   https://github.com/chris-yexing/dsh-aide-memoire
+   ```
+3. 确认 DSH 解析出的名称与版本，点 **「安装」**，再点 **「立即启用」**（或按提示重启）。
+4. 重启 DeepSeek Harness，侧边栏面板与工具即可用。
+
+同一个输入框也接受 `github:chris-yexing/dsh-aide-memoire`，以及本地开发目录的绝对路径。本插件是**纯 JavaScript、无构建步骤**的 bundle，git 源码安装不需要放行任何构建脚本（`allowBuilds`）。
+
+命令行等价写法：
+
+```sh
+dsh plugin --profile desktop add github:chris-yexing/dsh-aide-memoire
+```
+
+需要 DSH `>=0.2.2-rc.5`；工具注册复用宿主自带的 `@deepseek-ai/dsh-tools`（peer 依赖，不重复安装）。
+
+### 本地开发
+
+把本目录链接进 profile 的 `node_modules`，加入 profile bundle 列表，重启 DSH。
+
+## 配置
+
+`cordis.patch.yml` 配置（一般无需手改，用面板「记忆仓库」卡片即可）：
 
 ```yaml
 - insert:
     - id: dsh-aide-memoire
       name: 'dsh-aide-memoire'
       config:
+        # 指向你自己的私有仓库。留空 = 纯本地，不推送任何东西。
+        repoUrl: ''          # 例：git@github.com:<你的账号>/my-memory-data.git
         homeDir: ''          # 默认 <DSH_HOME>/assist-memory
         repoDir: ''          # 默认 <homeDir>/repo
         autoSync: true
@@ -52,7 +80,16 @@
         injectionBudget: 500
 ```
 
-在 `repoDir` 建一个私有 Git 仓库并设置 `origin`。`scope: local` 文件在仓库之外，永不推送。
+**图形界面配置**：打开左侧「记忆管家」面板 → 顶部「记忆仓库」卡片 → 点「配置」，填入仓库地址后点「保存并重载」。保存会写入当前 profile 的配置并触发插件重载，无需手改 YAML。
+
+包里**不含**任何作者本人的仓库地址，每个安装点指向自己的仓库。
+
+- 填了 `repoUrl`、`repoDir` 还没有仓库 → 首次启动自动 clone（空仓库也可以，第一次推送会自动建立 upstream）
+- 填了 `repoUrl`、`repoDir` 已经是克隆 → 直接复用，往哪同步由该仓库自己的 `origin` 决定
+- `repoUrl` 留空且 `repoDir` 没有仓库 → **纯本地模式**：记忆照常存储、注入、编辑，`memory_sync` 会说明同步不可用，不往任何地方推
+- `repoUrl` 不可达 → 插件照常启动，`status()` 与 `memory_sync` 会带上 git 的原始错误，而不是静默失败
+
+`scope: local` 的文件在仓库之外，永不推送。
 
 ## 隐私
 
@@ -61,11 +98,21 @@
 ## 测试
 
 ```bash
-# 存储层逻辑（11 项检查）
+# 存储层逻辑（34 项检查）
 node test/smoke.mjs
 
-# 插件加载与工具注册（用 peer mock）
+# 插件加载与工具注册（用 peer mock，6 项）
 node --import ./test/register.mjs ./test/plugin-load.mjs
+
+# 面板写入路由（7 项）
+node --import ./test/register.mjs ./test/write-route.mjs
+
+# 同步：仓库可配置（clone / 空仓库 / 纯本地 / 不可达，20 项）
+node test/repo-config.mjs
+
+# 同步：推送链路与失败上报（需要 git，两套共 26 项）
+node test/sync-push.mjs
+node --import ./test/register.mjs ./test/sync-routes.mjs
 ```
 
 ## 本地安装

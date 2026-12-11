@@ -84,15 +84,23 @@ export class MemoryStore {
   constructor(opts) {
     this.homeDir = path.resolve(opts.homeDir)
     this.repoDir = path.resolve(opts.repoDir || path.join(this.homeDir, 'repo'))
+    // Optional Git URL of *the user's own* private memory repo. Nothing about a
+    // particular person's repo is baked into this package: whoever installs the
+    // plugin points it at their own repo, or leaves it empty and runs local-only.
+    this.repoUrl = String(opts.repoUrl || '').trim()
     this.syncDir = path.join(this.repoDir, 'memories')
     this.localDir = path.join(this.homeDir, 'local')
     this.stateFile = path.join(this.homeDir, 'state.json')
     this.log = opts.log || console
+    this.syncReady = false
+    this.syncError = null
     this._cache = null
     this._view = null
   }
 
   async init() {
+    // Run before creating repoDir/memories: `git clone` refuses a non-empty target.
+    await this._ensureRepo()
     await fs.mkdir(this.syncDir, { recursive: true })
     await fs.mkdir(this.localDir, { recursive: true })
     try { await fs.access(this.stateFile) } catch { await fs.writeFile(this.stateFile, '{}', 'utf8') }
@@ -378,10 +386,12 @@ export class MemoryStore {
 
   // ---- Git sync -----------------------------------------------------------
 
-  async _git(args, { allowFail = false } = {}) {
+  /** Run git in an arbitrary directory (needed for clone, before repoDir exists). */
+  async _gitAt(cwd, args, { allowFail = false } = {}) {
     try {
-      const { stdout } = await execFileAsync('git', ['-C', this.repoDir, ...args], {
+      const { stdout } = await execFileAsync('git', ['-C', cwd, ...args], {
         encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, env: process.env,
+        timeout: 30_000,  // clone/ls-remote/push hit the network; never hang the agent's startup
       })
       return stdout.trim()
     } catch (err) {
@@ -390,14 +400,83 @@ export class MemoryStore {
     }
   }
 
+  async _git(args, opts) {
+    return this._gitAt(this.repoDir, args, opts)
+  }
+
+  /**
+   * Make repoDir a usable work tree without requiring a manual clone:
+   *  - already a repo -> adopt it (its own `origin` decides where it syncs);
+   *  - `repoUrl` configured, nothing there -> clone it;
+   *  - no repoUrl and no repo -> local-only: sync reports itself unavailable
+   *    instead of failing on every write.
+   * A failed clone must not stop the agent from starting, so the reason is kept in
+   * `syncError` and reported through status()/sync() rather than thrown.
+   */
+  async _ensureRepo() {
+    const hasGit = await fs.access(path.join(this.repoDir, '.git')).then(() => true, () => false)
+    if (hasGit) {
+      this.syncReady = true
+      await this._ensureUpstream()
+      return
+    }
+    if (!this.repoUrl) {
+      this.syncReady = false
+      return
+    }
+    try {
+      await fs.mkdir(path.dirname(this.repoDir), { recursive: true })
+      await this._gitAt(path.dirname(this.repoDir), ['clone', '--quiet', this.repoUrl, this.repoDir])
+      this.syncReady = true
+      await this._ensureUpstream()
+      this.log.info?.(`[dsh-aide-memoire] cloned the configured memory repo into ${this.repoDir}`)
+    } catch (err) {
+      this.syncReady = false
+      this.syncError = err && err.stderr ? String(err.stderr).trim() : String((err && err.message) || err)
+      this.log.warn?.(`[dsh-aide-memoire] could not clone the configured repoUrl: ${this.syncError}`)
+    }
+  }
+
+  /**
+   * A clone of a non-empty remote already tracks origin/<branch>. A clone of an
+   * *empty* remote has no branch to track, and the first `git push` would then die
+   * with "The current branch has no upstream branch".
+   */
+  async _ensureUpstream() {
+    const upstream = await this._git(['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}'], { allowFail: true })
+    if (upstream) return
+    const branch = await this._git(['rev-parse', '--abbrev-ref', 'HEAD'], { allowFail: true })
+    if (!branch || branch === 'HEAD') return
+    const heads = await this._git(['ls-remote', '--heads', 'origin', branch], { allowFail: true })
+    if (heads) await this._git(['branch', '--set-upstream-to', `origin/${branch}`, branch], { allowFail: true })
+  }
+
+  /** Why sync is unavailable, in words the user can act on. */
+  syncUnavailableReason() { return this._syncUnavailable() }
+
+  _syncUnavailable() {
+    return this.syncError
+      || `memory repo not configured: set repoUrl in the plugin config (or clone your own repo into ${this.repoDir})`
+  }
+
+  /** origin URLs may embed credentials; the panel is rendered in a browser. */
+  _maskRemote(url) {
+    return url ? String(url).replace(/\/\/[^/@]+@/, '//***@') : url
+  }
+
   async pull() {
+    if (!this.syncReady) return { ok: false, error: this._syncUnavailable() }
     try {
       const local = await this._readFile('synced')
       let out
       try {
         out = await this._git(['pull', '--ff-only', '--quiet'])
       } catch {
-        await this._git(['fetch', '--quiet'], { allowFail: true })
+        // Two different cases used to collapse into one silent success: a diverged
+        // branch (normal - keep the local copy, last writer wins) and an
+        // unreachable or unauthorised remote. Fetch without allowFail so the second
+        // one surfaces to the caller instead of pretending the pull worked.
+        await this._git(['fetch', '--quiet'])
         await this._git(['reset', '--hard', 'HEAD', '--quiet'], { allowFail: true })
         await this._writeFile('synced', local)
         out = 'local state kept (last writer wins)'
@@ -407,25 +486,58 @@ export class MemoryStore {
       await this.all({ force: true })
       return { ok: true, output: out }
     } catch (err) {
-      return { ok: false, error: String(err.message || err) }
+      const detail = err && err.stderr ? String(err.stderr).trim() : String((err && err.message) || err)
+      return { ok: false, error: detail }
     }
   }
 
   async push(message = 'chore: update assist memory') {
+    if (!this.syncReady) return { ok: false, error: this._syncUnavailable() }
     try {
-      await this._git(['add', DATA_FILE])
-      const status = await this._git(['status', '--porcelain'])
-      if (!status) return { ok: true, pushed: false, reason: 'no changes' }
-      await this._git(['commit', '-m', message])
-      await this._git(['push', '--quiet'])
+      // The store file lives under syncDir (repoDir/memories by default), not at
+      // the repo root. Staging the bare file name made every push die with
+      // "pathspec 'memories.json' did not match any files" - and because the
+      // caller only got a returned error object, synced memories silently piled
+      // up locally. Stage the real path, and scope the dirty check to it so an
+      // unrelated file in the data repo cannot produce an empty commit.
+      const relPath = path.relative(this.repoDir, this._fileFor('synced')).split(path.sep).join('/')
+      await this._git(['add', '--', relPath])
+      const status = await this._git(['status', '--porcelain', '--', relPath])
+      if (status) {
+        await this._git(['commit', '-m', message, '--', relPath])
+      } else {
+        // Nothing staged. An earlier push may still have failed *after* committing,
+        // which used to make every later "sync" report success and strand the commit
+        // locally forever. Ask git whether this branch is ahead of its upstream and
+        // retry the push if so; '' means no upstream, i.e. nothing to retry here.
+        const ahead = await this._git(['rev-list', '--count', '@{u}..HEAD'], { allowFail: true })
+        if (!ahead || Number(ahead) === 0) return { ok: true, pushed: false, reason: 'no changes' }
+      }
+      try {
+        await this._git(['push', '--quiet'])
+      } catch (err) {
+        // A clone of an *empty* remote has no branch to track, so the first push
+        // fails with "The current branch has no upstream branch". Set it here
+        // rather than making the user run git by hand.
+        const detail = String((err && err.stderr) || (err && err.message) || err)
+        if (!/no upstream|set-upstream/i.test(detail)) throw err
+        await this._git(['push', '--quiet', '--set-upstream', 'origin', 'HEAD'])
+      }
       return { ok: true, pushed: true }
     } catch (err) {
-      return { ok: false, error: String(err.message || err) }
+      // execFile puts git's own message in stderr; that text is the only part a
+      // user can act on ("rejected", "authentication failed", ...).
+      const detail = err && err.stderr ? String(err.stderr).trim() : String((err && err.message) || err)
+      return { ok: false, error: detail }
     }
   }
 
   async sync() {
-    return { pulled: await this.pull(), pushed: await this.push() }
+    if (!this.syncReady) {
+      const error = this._syncUnavailable()
+      return { configured: false, pulled: { ok: false, error }, pushed: { ok: false, error } }
+    }
+    return { configured: true, pulled: await this.pull(), pushed: await this.push() }
   }
 
   async status() {
@@ -433,6 +545,18 @@ export class MemoryStore {
     try { branch = await this._git(['rev-parse', '--abbrev-ref', 'HEAD'], { allowFail: true }) } catch {}
     try { lastCommit = await this._git(['log', '-1', '--format=%h %s'], { allowFail: true }) } catch {}
     try { remote = await this._git(['remote', 'get-url', 'origin'], { allowFail: true }) } catch {}
-    return { homeDir: this.homeDir, repoDir: this.repoDir, branch, lastCommit, remote, count: (await this.all()).length }
+    return {
+      homeDir: this.homeDir,
+      repoDir: this.repoDir,
+      branch,
+      lastCommit,
+      remote: this._maskRemote(remote) || null,
+      // Whether Git sync is usable at all: false = local-only install, or the
+      // configured repoUrl could not be cloned (see `error`).
+      ready: !!this.syncReady,
+      repoUrl: this.repoUrl ? this._maskRemote(this.repoUrl) : null,
+      error: this.syncError || null,
+      count: (await this.all()).length,
+    }
   }
 }

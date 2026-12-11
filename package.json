@@ -3,6 +3,7 @@
   "version": "0.1.0",
   "description": "Personal life-assistant memory for DeepSeek Harness: local-first, Git-synced, curated long-term memory.",
   "type": "module",
+  "main": "./index.js",
   "private": false,
   "license": "MIT",
   "author": {
@@ -24,8 +25,14 @@
     "memory",
     "life-assistant"
   ],
+  "engines": {
+    "node": ">=20"
+  },
   "peerDependencies": {
-    "@deepseek-ai/dsh-tools": "0.2.2-rc.5"
+    "@deepseek-ai/dsh-tools": ">=0.2.2-rc.5"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.18.2"
   },
   "exports": {
     ".": "./index.js",

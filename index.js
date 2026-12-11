@@ -16,15 +16,15 @@ import { MemoryStore, SCOPES } from './src/store.js'
 export const name = 'dsh-aide-memoire'
 export const inject = ['tools', 'systemPrompt']
 
-/**
- * Configuration is read directly from the patch row with in-code defaults.
- * We intentionally do not export a schemastery `Config`: a community bundle
- * should not force a dependency on a specific schemastery version. Unknown or
- * missing fields simply fall back to the defaults below.
- */
+/** Runtime defaults. The `Config` schema above drives the settings form; these
+ * values are the fallback for any field the user leaves unset. */
 const DEFAULTS = {
   homeDir: '',
   repoDir: '',
+  // Git URL of *your own* private memory repo, e.g. git@github.com:<you>/my-memory-data.git.
+  // Empty means local-only: everything works, nothing is pushed anywhere. No
+  // repository URL belonging to the plugin author is baked into this package.
+  repoUrl: '',
   autoSync: true,
   injectCore: true,
   injectionBudget: 500,
@@ -32,6 +32,28 @@ const DEFAULTS = {
   // tidying. Purely advisory: nothing is deleted or changed automatically.
   healthHint: true,
 }
+
+import Schema from '@deepseek-ai/schemastery'
+
+/**
+ * Declared so the Plugin Manager / Settings renders a real configuration form.
+ * Without this export the loader accepts row configs but there is no editable
+ * "记忆仓库" field anywhere in the GUI — the user would have to hand-edit YAML.
+ * Every field is loose so an older composition still boots; no secret is stored
+ * here (the repo URL is a plain address, credentials belong in git's credential
+ * helper, not in this plugin's config).
+ */
+export const Config = Schema.object({
+  repoUrl: Schema.string().loose().description(
+    '记忆仓库地址（你自己的私有 Git 仓库，如 git@github.com:<你>/my-memory-data.git）。留空 = 纯本地模式，不推送。插件首次启动会自动 clone。'
+  ),
+  homeDir: Schema.string().loose().description('记忆数据主目录，留空默认 <DSH_HOME>/assist-memory'),
+  repoDir: Schema.string().loose().description('记忆仓库本地路径，留空默认 <homeDir>/repo'),
+  autoSync: Schema.boolean().loose().description('写入后是否自动 git push（默认开启，无仓库时自动跳过）'),
+  injectCore: Schema.boolean().loose().description('是否把常驻记忆注入每次对话（默认开启）'),
+  injectionBudget: Schema.number().loose().description('注入记忆的字符预算（默认 500）'),
+  healthHint: Schema.boolean().loose().description('记忆需要整理时是否在注入区显示提示（默认开启）'),
+}).loose()
 
 // Proactive-recording rule. This is ALWAYS injected (even when there are no
 // memories yet) so a fresh device knows to write the first memory. Kept terse
@@ -51,12 +73,21 @@ export async function apply(ctx, rowConfig = {}) {
   const store = new MemoryStore({
     homeDir: home,
     repoDir: config.repoDir || path.join(home, 'repo'),
+    repoUrl: config.repoUrl,
     log: ctx.logger || console,
   })
   await store.init()
 
-  if (config.autoSync !== false) {
-    // Pull at startup; failure is silent and never blocks the agent.
+  // Sync needs a usable git work tree, which store.init() either adopts (existing
+  // clone) or creates (clone from `repoUrl`). Without one - a local-only install,
+  // or a repoUrl that failed to clone - memory still works; the panel and
+  // memory_sync report why sync is off instead of failing on every write.
+  const autoSync = config.autoSync !== false && store.syncReady === true
+  if (config.autoSync !== false && !store.syncReady) {
+    ctx.logger?.warn?.(`[dsh-aide-memoire] Git sync disabled: ${store.syncUnavailableReason()}`)
+  }
+  if (autoSync) {
+    // Pull at startup; a failure surfaces through memory_sync and never blocks the agent.
     await store.pull()
   }
 
@@ -139,7 +170,9 @@ export async function apply(ctx, rowConfig = {}) {
         content: args.content, scope: args.scope || 'synced',
         tags: args.tags || [], expires: args.expires || null, importance: args.importance ?? 1,
       })
-      if (config.autoSync !== false && r.action === 'created') await store.push(`memory: ${r.record.id}`)
+      // push() on every write, not only on create: a duplicate that merges into
+      // an existing memory also changes the store (tags, confirmedBy, updated).
+      if (autoSync) await store.push(`memory: ${r.action} ${r.record.id}`)
       return { action: r.action, id: r.record.id, content: r.record.content }
     },
   }))
@@ -189,7 +222,7 @@ export async function apply(ctx, rowConfig = {}) {
     },
     async execute(args) {
       const r = await store.forget(args.id, { reason: args.reason || '' })
-      if (config.autoSync !== false) await store.push(`memory: forget ${args.id}`)
+      if (autoSync) await store.push(`memory: forget ${args.id}`)
       return { id: r.id, status: r.status }
     },
   }))
@@ -209,7 +242,7 @@ export async function apply(ctx, rowConfig = {}) {
     },
     async execute(args) {
       const r = await store.archive(args.id, { reason: args.reason || '' })
-      if (config.autoSync !== false) await store.push(`memory: archive ${args.id}`)
+      if (autoSync) await store.push(`memory: archive ${args.id}`)
       return { id: r.id, status: r.status }
     },
   }))
@@ -227,7 +260,7 @@ export async function apply(ctx, rowConfig = {}) {
     },
     async execute(args) {
       const r = await store.restore(args.id, { reason: args.reason || '' })
-      if (config.autoSync !== false) await store.push(`memory: restore ${args.id}`)
+      if (autoSync) await store.push(`memory: restore ${args.id}`)
       return { id: r.id, status: r.status }
     },
   }))
@@ -258,10 +291,15 @@ export async function apply(ctx, rowConfig = {}) {
       schema: { type: 'object', additionalProperties: false, properties: {
         pulled: { type: 'object', additionalProperties: true }, pushed: { type: 'object', additionalProperties: true },
       } },
-      render: (_args, value) => [{
-        type: 'text',
-        text: `Sync: pull ${value.pulled.ok ? 'ok' : 'failed'}, push ${value.pushed.ok ? 'ok' : 'failed'}.`,
-      }],
+      render: (_args, value) => {
+        if (value.configured === false) {
+          return [{ type: 'text', text: `Sync unavailable: ${value.pulled?.error || 'memory repo not configured'}` }]
+        }
+        const side = (r) => (!r || r.ok !== false)
+          ? (r && r.pushed === false ? 'ok (nothing to push)' : 'ok')
+          : `failed: ${r.error || 'unknown error'}`
+        return [{ type: 'text', text: `Sync: pull ${side(value.pulled)}, push ${side(value.pushed)}.` }]
+      },
     },
     async execute() { return store.sync() },
   }))
@@ -320,6 +358,59 @@ export async function apply(ctx, rowConfig = {}) {
         }
       },
     }))
+    // Configuration seat: the sidebar panel reads/writes the memory-repo URL
+    // here. dsh-settings only exposes `.volatile()` fields and no shipped client
+    // auto-renders a form from Config, so an in-panel form is the reliable way to
+    // let an installer point the plugin at *their own* private repo.
+    fiber.effect(() => webServer.register({
+      kind: 'exact',
+      path: '/dsh-aide-memoire/config',
+      handler: async (req, res) => {
+        if (!guard(req, res)) return
+        if (req.method === 'GET') {
+          const status = await store.status()
+          // Never echo credentials if a URL embeds them; status() already masks.
+          return sendJson(res, 200, {
+            ok: true,
+            config: {
+              repoUrl: config.repoUrl || '',
+              homeDir: config.homeDir || '',
+              repoDir: config.repoDir || '',
+              autoSync: config.autoSync !== false,
+            },
+            status,
+          })
+        }
+        if (req.method === 'POST') {
+          let body
+          try { body = JSON.parse(await readBody(req)) }
+          catch { return sendJson(res, 400, { ok: false, error: 'malformed JSON body' }) }
+          const nextUrl = typeof body.repoUrl === 'string' ? body.repoUrl.trim() : null
+          if (nextUrl === null) return sendJson(res, 400, { ok: false, error: 'repoUrl must be a string' })
+          // Only a real git URL (ssh://, https://, git@host:path) or empty is accepted.
+          if (nextUrl && !/^(git@[^\s:]+\:[^\s]+|(https?|ssh|git):\/\/\S+)$/.test(nextUrl)) {
+            return sendJson(res, 400, { ok: false, error: 'repoUrl must be a git URL (git@host:path or https://…), or empty' })
+          }
+          const editor = ctx.get('configEditor')
+          const entry = ctx.fiber?.entry
+          if (!editor || entry === undefined) {
+            return sendJson(res, 503, { ok: false, error: 'Configuration cannot be saved in this profile (no config editor / not a uniquely addressed entry)' })
+          }
+          try {
+            const saved = await editor.edit(entry, current => ({ ...(current || {}), repoUrl: nextUrl }))
+            // repoUrl is an ordinary field: Loader restarts the plugin so apply()
+            // re-runs store.init() and clones the newly configured repo.
+            return sendJson(res, 200, {
+              ok: true, repoUrl: (saved && saved.repoUrl) || nextUrl,
+              note: 'Saved. The plugin will reload to use the new repository.',
+            })
+          } catch (error) {
+            return sendJson(res, 500, { ok: false, error: `Could not save config: ${String((error && error.message) || error)}` })
+          }
+        }
+        return sendJson(res, 405, { ok: false, error: 'GET or POST only' })
+      },
+    }))
     fiber.effect(() => webServer.register({
       kind: 'exact',
       path: '/dsh-aide-memoire/health',
@@ -375,8 +466,13 @@ export async function apply(ctx, rowConfig = {}) {
             case 'sync': result = await store.sync(); break
             default: throw new Error(`unknown action: ${String(body.action)}`)
           }
-          if (config.autoSync !== false && body.action !== 'sync') await store.push(`panel: ${body.action}`)
-          sendJson(res, 200, { ok: true, action: body.action, result })
+          // push() reports failure in its return value instead of throwing, so the
+          // result has to be forwarded: otherwise the panel renders a successful
+          // save for a write that never left this machine.
+          const pushed = (autoSync && body.action !== 'sync')
+            ? await store.push(`panel: ${body.action}`)
+            : null
+          sendJson(res, 200, { ok: true, action: body.action, result, pushed })
         } catch (error) {
           // Validation errors are client mistakes (400); storage failures are 500.
           const status = /requires|unknown action|not archived|not found/.test(String(error.message)) ? 400 : 500

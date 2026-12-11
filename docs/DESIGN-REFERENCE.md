@@ -32,6 +32,20 @@
 
 早期版本用 Notion 字面色（`#37352f` / `#f7f7f5` / hover `#fbfbfa`），暗色主题下正文发黑、hover 变刺眼白块——这是兼容性 bug，已按宿主规范改为 token。token 清单从已安装的 `dsh-client-ui-theme/src/styles/design-platform.css` 实测取得，亮暗两套值均已核对。
 
+## 侧边栏图标
+
+双态单色：未选中是线框，选中是实心，全程不出现品牌蓝。
+
+- 图形：Phosphor `book-bookmark`（MIT，见 [THIRD-PARTY.md](THIRD-PARTY.md)），内联 SVG，无运行时依赖。
+- 只用 Outline 字重：宿主自带的 193 个图标组件实测只有 `OutlineRegular`(613) / `OutlineMedium`(107) / `FillRegular`(38) / `FillMedium`(10) 四种，**没有任何 Duotone**；且同时具备描边与实心的家族只有 `Close`/`Pin`/`Like`/`Dislike`/`CheckCircle` 五个状态图标，因此双色或双态形状都不属于 DSH 的设计语言。
+- 尺寸：宿主经 `.panelGlyph` 传入 `size`，展开 16px、收起 18px（`SidebarRoot.tsx` 的 `wide ? 16 : 18`）。
+- 裁切：原图墨迹仅占 x:40–216 / y:24–232。按 `0 0 256 256` 渲染时 16px 下只剩约 11×13px（偏小），裁满到墨迹外接又会变成 13.5×16px（比宿主最大的图标还高）。最终取 `8.5 8.5 239 239`，墨迹约 **11.8×13.9px**。
+- 圆角：上游八段小圆弧半径是 8，256 画布换算到 16px 只有 **0.5px**，观感偏尖。插件里把这八段的 `rx/ry` 改成 **16（≈1px）**，坐标一个未动。严格几何上这会让拐角趋近斜切而非真正的圆角重绘，但在 16px 下效果就是"没那么扎手"。想更圆继续调这一个数值即可（24≈1.5px、32≈2px）。
+- 目标区间来自实测：把一张 2× 侧边栏截图按行距反推比例（行距 68 图像 px ÷ 34 CSS px = 2.0），宿主自带图标的墨迹落在 **12–15 CSS px**（插件 15、插件市场 12、自动化任务 13、更多 12）。
+- 选中态由属性驱动：未选中渲染 `ICON_OUTLINE`（色 `--dsw-alias-menu-icon`），`[aria-current='page']` 下隐藏 Outline、显示 `ICON_SOLID`（色 `--dsw-alias-brand-primary`，即宿主黑白主色：亮色 `#0F1115`、暗色 `#F9FAFB`）；`.dsam-glyph` 挂 `transition: color .16s ease`，形状切换瞬时完成。用 `aria-current` 而不是类名，因为侧边栏的类名是 CSS Module 哈希，属性才是稳定契约。
+- 为什么不用品牌蓝：选中行本来就有 `--dsw-specific-sidebar-nav-item-active` 底色，再叠一层蓝色是重复强调；实测对比度也不达标（暗色 `#5686FE` on `#43454A` = 2.85:1，低于图形 3:1 下限）。改黑白后亮色 16.24:1、暗色 9.18:1。
+- 被否掉的方案：未选中固定 `#FFF` 描边 + 选中固定 `#000` 实心。亮色主题下白描边对 `#F9FAFB` 只有 1.05:1，等于隐形；暗色下黑实心 on `#43454A` 只有 2.19:1。对比演示页存在工作区根目录 `icon-states.html`（仓库外，不随包发布）。
+
 ## 备注
 
 - oil-ui 完整 SKILL.md 存于 `docs/vendor/oil-ui-SKILL.md`，仅作设计判断参考，未安装其依赖 CLI。
